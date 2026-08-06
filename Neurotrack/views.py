@@ -1,4 +1,5 @@
 import requests
+from django.conf import settings
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
@@ -7,7 +8,9 @@ from rest_framework.response import Response
 from .models import Prescription, RefillOrder, SymptomDiary
 from .services import log_patient_dose, record_symptom_entry
 
-FASTAPI_VOICE_URL = "http://127.0.0.1:8000/predict-audio"
+# URL of the FastAPI voice biomarker microservice, configurable via the
+# VOICE_SERVICE_URL env var (see settings.py).
+FASTAPI_VOICE_URL = settings.VOICE_SERVICE_URL
 
 
 # ==========================================

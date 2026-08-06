@@ -10,7 +10,13 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Load environment variables from a .env file at the repo root (local dev).
+load_dotenv()
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -20,12 +26,21 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-4tp!uku74)_me%u9exi5c=l@5(+0a88opgt^56qpsg2s^r70*7'
+SECRET_KEY = os.environ.get(
+    "DJANGO_SECRET_KEY",
+    "django-insecure-4tp!uku74)_me%u9exi5c=l@5(+0a88opgt^56qpsg2s^r70*7",
+)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.environ.get("DJANGO_DEBUG", "true").lower() in ("1", "true", "yes")
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.environ.get(
+        "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1"
+    ).split(",")
+    if host.strip()
+]
 
 
 # Application definition
@@ -123,3 +138,24 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = 'static/'
+
+
+# CORS (django-cors-headers)
+# Comma-separated list of origins allowed to call this API from a browser.
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get(
+        "CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    ).split(",")
+    if origin.strip()
+]
+# In development it is convenient to allow any origin.
+CORS_ALLOW_ALL_ORIGINS = DEBUG
+
+
+# Voice biomarker microservice (FastAPI + ML)
+# Docker Compose overrides this with the in-network hostname
+# (http://voice:8001/predict-audio). Local dev uses 127.0.0.1.
+VOICE_SERVICE_URL = os.environ.get(
+    "VOICE_SERVICE_URL", "http://127.0.0.1:8001/predict-audio"
+)
