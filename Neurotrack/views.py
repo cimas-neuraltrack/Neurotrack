@@ -4,32 +4,34 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from .models import Prescription, RefillOrder, SymptomDiary
+from .models import Notification, Prescription, RefillOrder, SymptomDiary
 from .services import log_patient_dose, record_symptom_entry
+from .utils import (
+    check_and_trigger_auto_refill,
+    create_escalation_notification,
+    generate_daily_slot_notifications,
+)
 
 FASTAPI_VOICE_URL = "http://127.0.0.1:8000/predict-audio"
 
 
 # ==========================================
-# 1. VOICE BIOMARKER MODULE (FastAPI Bridge)
+# 1. VOICE BIOMARKER MODULE
 # ==========================================
 @api_view(["POST"])
-@permission_classes([AllowAny])  # Open for testing without auth setup
+@permission_classes([AllowAny])
 def upload_voice_sample(request):
-    """Django endpoint: Accepts audio upload, forwards to FastAPI ML service,
-
-    and returns voice classification and escalation status directly.
-    """
+    """Accepts audio upload, forwards to FastAPI ML service, and logs notification if risk >= 0.75."""
     if "audio" not in request.FILES:
         return Response(
             {"error": "No audio file provided in request.FILES['audio']"},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    patient_id = request.data.get("patient_id", 1)
     audio_file = request.FILES["audio"]
 
     try:
-        # 1. Forward the raw audio file to FastAPI ML Service
         files = {
             "file": (
                 audio_file.name,
@@ -49,12 +51,9 @@ def upload_voice_sample(request):
             )
 
         ml_result = response.json()
-
-        # 2. Extract metrics from FastAPI response
         risk_score = ml_result.get("probabilities", {}).get("at_risk", 0.0)
         is_deteriorated = ml_result.get("prediction") == 1
 
-        # 3. Escalation Check Logic (Tier 1 Rule Engine)
         tier_1_escalation_triggered = False
         escalation_reason = None
 
@@ -62,14 +61,19 @@ def upload_voice_sample(request):
             tier_1_escalation_triggered = True
             escalation_reason = f"CRITICAL: Sharp Voice Biomarker Deterioration (Risk Score: {round(risk_score * 100, 1)}%)"
 
-        # 4. Return complete response
+            create_escalation_notification(
+                patient_id=patient_id,
+                category=Notification.CategoryChoices.VOICE_DETERIORATION,
+                title="Vocal Biomarker Risk Escalation Detected",
+                message=f"Voice analysis indicated significant acoustic instability (Risk Score: {round(risk_score, 2)}). Your clinical care team has been notified.",
+                priority=Notification.PriorityChoices.CRITICAL,
+            )
+
         return Response(
             {
                 "status": "success",
                 "filename": audio_file.name,
-                "classification": (
-                    "DETERIORATION_DETECTED" if is_deteriorated else "STABLE"
-                ),
+                "classification": "DETERIORATION_DETECTED" if is_deteriorated else "STABLE",
                 "risk_score": round(risk_score, 4),
                 "confidence": round(ml_result.get("confidence", 0.0), 4),
                 "tier_1_escalation_triggered": tier_1_escalation_triggered,
@@ -81,7 +85,7 @@ def upload_voice_sample(request):
     except requests.exceptions.RequestException as e:
         return Response(
             {
-                "error": f"Could not reach FastAPI microservice at {FASTAPI_VOICE_URL}. Make sure Uvicorn is running!",
+                "error": f"Could not reach FastAPI microservice at {FASTAPI_VOICE_URL}.",
                 "details": str(e),
             },
             status=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -94,12 +98,14 @@ def upload_voice_sample(request):
 @api_view(["GET", "POST"])
 @permission_classes([AllowAny])
 def manage_prescriptions(request):
-    """GET: List active prescriptions & remaining supply.
-
+    """GET: List active prescriptions & generate daily morning/day/evening dose schedules.
     POST: Create a new prescription record.
     """
     if request.method == "GET":
-        prescriptions = Prescription.objects.filter(is_active=True)
+        patient_id = request.query_params.get("patient_id", 1)
+        generate_daily_slot_notifications(patient_id=patient_id)
+
+        prescriptions = Prescription.objects.filter(patient_id=patient_id, is_active=True)
         data = []
         for p in prescriptions:
             data.append(
@@ -112,6 +118,11 @@ def manage_prescriptions(request):
                     "daily_dose_rate": p.daily_dose_rate,
                     "days_supply_remaining": p.days_supply_remaining,
                     "auto_refill_triggered": p.auto_refill_triggered,
+                    "schedules": {
+                        "morning": {"active": p.take_morning, "time": str(p.morning_time)},
+                        "afternoon": {"active": p.take_afternoon, "time": str(p.afternoon_time)},
+                        "evening": {"active": p.take_evening, "time": str(p.evening_time)},
+                    },
                 }
             )
         return Response(data, status=status.HTTP_200_OK)
@@ -125,6 +136,12 @@ def manage_prescriptions(request):
             current_pill_count=request.data.get("current_pill_count", 90),
             pills_per_dose=request.data.get("pills_per_dose", 1),
             doses_per_day=request.data.get("doses_per_day", 3),
+            take_morning=request.data.get("take_morning", True),
+            morning_time=request.data.get("morning_time", "08:00:00"),
+            take_afternoon=request.data.get("take_afternoon", True),
+            afternoon_time=request.data.get("afternoon_time", "13:00:00"),
+            take_evening=request.data.get("take_evening", True),
+            evening_time=request.data.get("evening_time", "19:00:00"),
             refill_threshold_days=request.data.get("refill_threshold_days", 5),
         )
         return Response(
@@ -140,7 +157,7 @@ def manage_prescriptions(request):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def log_dose_compliance(request, prescription_id):
-    """POST: Logs if patient took or missed their dose when prompted by the reminder notification."""
+    """POST: Logs dose taken/missed, updates pill count, and checks for auto-refill triggers."""
     was_taken = request.data.get("was_taken", True)
     schedule_id = request.data.get("schedule_id", None)
     notes = request.data.get("notes", "")
@@ -155,48 +172,57 @@ def log_dose_compliance(request, prescription_id):
     if "error" in result:
         return Response(result, status=status.HTTP_404_NOT_FOUND)
 
+    try:
+        p = Prescription.objects.get(id=prescription_id)
+        check_and_trigger_auto_refill(p)
+    except Prescription.DoesNotExist:
+        pass
+
     return Response(result, status=status.HTTP_200_OK)
 
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def list_cimas_refills(request):
-    """GET: Endpoint for Cimas Clinician Dashboard to view all auto-triggered refills."""
+    """GET: View all auto-triggered refills for the clinician dashboard."""
     refills = RefillOrder.objects.all().order_by("-requested_at")
-    data = []
-    for r in refills:
-        data.append(
-            {
-                "refill_id": r.id,
-                "prescription_id": r.prescription.id,
-                "medication_name": r.prescription.medication_name,
-                "status": r.status,
-                "days_left_at_trigger": r.days_left_at_trigger,
-                "requested_at": r.requested_at,
-                "notes": r.notes,
-            }
-        )
+    data = [
+        {
+            "refill_id": r.id,
+            "prescription_id": r.prescription.id,
+            "medication_name": r.prescription.medication_name,
+            "status": r.status,
+            "days_left_at_trigger": r.days_left_at_trigger,
+            "requested_at": r.requested_at,
+            "notes": r.notes,
+        }
+        for r in refills
+    ]
     return Response(data, status=status.HTTP_200_OK)
 
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def approve_cimas_refill(request, refill_id):
-    """POST: Simulates Cimas clinician approving and dispensing a refill.
-
-    Resets the prescription pill count back to maximum.
-    """
+    """POST: Approves refill, resets prescription inventory to original total, and sends patient notification."""
     try:
         refill = RefillOrder.objects.get(id=refill_id)
         prescription = refill.prescription
 
-        # Reset prescription pill count & trigger flags
         prescription.current_pill_count = prescription.total_dispensed_pills
         prescription.auto_refill_triggered = False
         prescription.save()
 
         refill.status = RefillOrder.Status.COMPLETED
         refill.save()
+
+        Notification.objects.create(
+            patient_id=prescription.patient_id,
+            title=f"Refill Approved: {prescription.medication_name}",
+            message=f"Your refill order has been approved by Cimas Medical Aid. Inventory reset to {prescription.total_dispensed_pills} pills.",
+            category=Notification.CategoryChoices.REFILL_UPDATE,
+            priority=Notification.PriorityChoices.MEDIUM,
+        )
 
         return Response(
             {
@@ -219,12 +245,9 @@ def approve_cimas_refill(request, refill_id):
 @api_view(["GET", "POST"])
 @permission_classes([AllowAny])
 def symptom_diary_api(request):
-    """GET: Clinician Dashboard views all patient symptom logs.
-
-    POST: Patient submits how they are feeling right now.
-    """
+    """GET: View symptom logs. POST: Submit symptoms and trigger fall escalations if present."""
     if request.method == "GET":
-        logs = SymptomDiary.objects.all()[:20]  # Latest 20 entries
+        logs = SymptomDiary.objects.all()[:20]
         data = [
             {
                 "id": l.id,
@@ -243,24 +266,88 @@ def symptom_diary_api(request):
 
     elif request.method == "POST":
         patient_id = request.data.get("patient_id", 1)
+        had_fall = request.data.get("had_accidental_fall", False)
+
         result = record_symptom_entry(patient_id, request.data)
+
+        if had_fall:
+            create_escalation_notification(
+                patient_id=patient_id,
+                category=Notification.CategoryChoices.CRITICAL_FALL,
+                title="EMERGENCY: Accidental Fall Incident Reported",
+                message="An accidental fall was logged in your daily diary. Clinicians at Cimas Care Management have received an immediate emergency alert.",
+                priority=Notification.PriorityChoices.CRITICAL,
+            )
+
         return Response(result, status=status.HTTP_201_CREATED)
 
 
 # ==========================================
-# 4. CIMAS MASTER DASHBOARD OVERVIEW
+# 4. NOTIFICATION CENTER MODULE
+# ==========================================
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def get_patient_notifications(request, patient_id):
+    """GET: Dynamic notifications feed for morning, day, evening reminders, refills, and falls."""
+    generate_daily_slot_notifications(patient_id=patient_id)
+    notifications = Notification.objects.filter(patient_id=patient_id)
+
+    data = [
+        {
+            "id": n.id,
+            "patient_id": n.patient_id,
+            "title": n.title,
+            "message": n.message,
+            "category": n.category,
+            "priority": n.priority,
+            "is_read": n.is_read,
+            "scheduled_for": n.scheduled_for.isoformat(),
+        }
+        for n in notifications
+    ]
+    return Response(data, status=status.HTTP_200_OK)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def mark_notification_read(request, notification_id):
+    """POST: Sets notification is_read = True."""
+    try:
+        n = Notification.objects.get(id=notification_id)
+        n.is_read = True
+        n.save()
+        return Response({"status": "success", "message": "Notification marked as read"})
+    except Notification.DoesNotExist:
+        return Response(
+            {"error": "Notification not found"}, status=status.HTTP_404_NOT_FOUND
+        )
+
+
+@api_view(["DELETE"])
+@permission_classes([AllowAny])
+def delete_notification(request, notification_id):
+    """DELETE: Clears a notification from the user's feed."""
+    try:
+        n = Notification.objects.get(id=notification_id)
+        n.delete()
+        return Response({"status": "success", "message": "Notification deleted"})
+    except Notification.DoesNotExist:
+        return Response(
+            {"error": "Notification not found"}, status=status.HTTP_404_NOT_FOUND
+        )
+
+
+# ==========================================
+# 5. CIMAS MASTER DASHBOARD OVERVIEW
 # ==========================================
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def cimas_admin_dashboard(request):
-    """GET: Master endpoint powering the Cimas Care Team Dashboard.
-
-    Combines voice risk alerts, pending refills, missed doses, and recent fall reports.
-    """
-    # 1. Pending Refill Orders
+    """GET: Master endpoint powering the Cimas Care Team Dashboard."""
     pending_refills = RefillOrder.objects.filter(
         status=RefillOrder.Status.AUTO_GENERATED
     ).count()
+
     refill_list = [
         {
             "id": r.id,
@@ -274,7 +361,6 @@ def cimas_admin_dashboard(request):
         for r in RefillOrder.objects.order_by("-requested_at")[:10]
     ]
 
-    # 2. Critical Fall Events in Symptom Diary
     recent_falls = SymptomDiary.objects.filter(had_accidental_fall=True)[:10]
     fall_alerts = [
         {
@@ -285,7 +371,6 @@ def cimas_admin_dashboard(request):
         for f in recent_falls
     ]
 
-    # 3. Active Prescriptions Summary
     prescriptions = Prescription.objects.filter(is_active=True)
     prescriptions_summary = [
         {
@@ -299,6 +384,22 @@ def cimas_admin_dashboard(request):
         for p in prescriptions
     ]
 
+    critical_notifications = Notification.objects.filter(
+        priority=Notification.PriorityChoices.CRITICAL, is_read=False
+    )[:10]
+
+    escalations = [
+        {
+            "id": cn.id,
+            "patient_id": cn.patient_id,
+            "title": cn.title,
+            "message": cn.message,
+            "category": cn.category,
+            "time": cn.scheduled_for,
+        }
+        for cn in critical_notifications
+    ]
+
     return Response(
         {
             "system_status": "ONLINE",
@@ -306,9 +407,11 @@ def cimas_admin_dashboard(request):
                 "active_prescriptions": prescriptions.count(),
                 "pending_cimas_refills": pending_refills,
                 "recent_fall_alerts": len(fall_alerts),
+                "critical_escalations": len(escalations),
             },
             "alerts": {
                 "critical_falls": fall_alerts,
+                "escalations": escalations,
             },
             "refill_orders": refill_list,
             "prescriptions": prescriptions_summary,

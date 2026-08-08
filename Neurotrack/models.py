@@ -1,4 +1,3 @@
-# models.py
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
@@ -23,6 +22,22 @@ class Prescription(models.Model):
     pills_per_dose = models.PositiveIntegerField(default=1)
     doses_per_day = models.PositiveIntegerField(
         default=3, help_text="How many times a day patient takes this"
+    )
+
+    # Specific Morning, Afternoon/Day, and Evening Dose Schedules
+    take_morning = models.BooleanField(default=True)
+    morning_time = models.TimeField(
+        default="08:00:00", help_text="Default Morning Dose Time"
+    )
+
+    take_afternoon = models.BooleanField(default=True)
+    afternoon_time = models.TimeField(
+        default="13:00:00", help_text="Default Afternoon/Day Dose Time"
+    )
+
+    take_evening = models.BooleanField(default=True)
+    evening_time = models.TimeField(
+        default="19:00:00", help_text="Default Evening Dose Time"
     )
 
     refill_threshold_days = models.PositiveIntegerField(
@@ -102,7 +117,6 @@ class SymptomDiary(models.Model):
     patient_id = models.IntegerField(default=1)
     timestamp = models.DateTimeField(default=timezone.now)
 
-    # Symptom severity ratings (1 = Mild, 5 = Severe)
     tremor_severity = models.IntegerField(
         default=1, validators=[MinValueValidator(1), MaxValueValidator(5)]
     )
@@ -113,7 +127,6 @@ class SymptomDiary(models.Model):
         default=1, validators=[MinValueValidator(1), MaxValueValidator(5)]
     )
 
-    # Critical Events
     had_accidental_fall = models.BooleanField(
         default=False, help_text="Flagged for Tier-1 escalation if True"
     )
@@ -128,3 +141,43 @@ class SymptomDiary(models.Model):
 
     class Meta:
         ordering = ["-timestamp"]
+
+
+class Notification(models.Model):
+    """Application Notification Center for Patients and Clinicians."""
+
+    class CategoryChoices(models.TextChoices):
+        DOSE_REMINDER = "DOSE_REMINDER", "Dose Reminder"
+        LOW_SUPPLY_ALERT = "LOW_SUPPLY_ALERT", "Low Supply Alert"
+        CRITICAL_FALL = "CRITICAL_FALL", "Critical Fall Reported"
+        VOICE_DETERIORATION = "VOICE_DETERIORATION", "Voice Biomarker Risk Alert"
+        REFILL_UPDATE = "REFILL_UPDATE", "Refill Status Update"
+
+    class PriorityChoices(models.TextChoices):
+        LOW = "LOW", "Low Priority"
+        MEDIUM = "MEDIUM", "Medium Priority"
+        HIGH = "HIGH", "High Priority"
+        CRITICAL = "CRITICAL", "Critical Priority"
+
+    patient_id = models.IntegerField(default=1)
+    title = models.CharField(max_length=150)
+    message = models.TextField()
+    category = models.CharField(
+        max_length=30,
+        choices=CategoryChoices.choices,
+        default=CategoryChoices.DOSE_REMINDER,
+    )
+    priority = models.CharField(
+        max_length=20,
+        choices=PriorityChoices.choices,
+        default=PriorityChoices.MEDIUM,
+    )
+    is_read = models.BooleanField(default=False)
+    scheduled_for = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-scheduled_for"]
+
+    def __str__(self):
+        return f"[{self.category}] {self.title} - Patient #{self.patient_id}"
