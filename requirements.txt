@@ -1,17 +1,42 @@
 # --- Django web API ---
 Django==6.0.7
-djangorestframework
-django-cors-headers
-python-dotenv
-requests
-gunicorn
+djangorestframework==3.15.2
+django-cors-headers==4.4.0
+python-dotenv==1.0.1
+requests==2.32.3
+gunicorn==23.0.0
 
 # --- Voice biomarker microservice (FastAPI + ML) ---
-fastapi
-uvicorn[standard]
-numpy
-pandas
-scikit-learn
-joblib
-librosa
-soundfile
+fastapi==0.115.12
+uvicorn[standard]==0.34.0
+numpy==2.2.3
+pandas==2.2.3
+scikit-learn==1.6.1
+joblib==1.4.2
+librosa==0.10.2.post1
+soundfile==0.12.1
+
+# --- Transitive dependency pins for security ---
+# FastAPI/Starlette vulnerability path
+starlette==0.41.3
+anyio==4.8.0
+sniffio==1.3.1
+idna==3.10
+
+# Uvicorn dependencies
+httptools==0.6.4
+python-dotenv==1.0.1
+pyyaml==6.0.2
+uvloop==0.21.0
+watchfiles==1.0.4
+websockets==14.1
+
+# urllib3 for requests
+urllib3==2.3.0
+certifi==2024.12.14
+charset-normalizer==3.4.1
+
+# Additional transitive dependencies
+click==8.1.8
+h11==0.14.0
+typing-extensions==4.12.2

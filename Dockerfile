@@ -1,6 +1,10 @@
 # ---- NeuroTrack Django web API ----
 FROM python:3.12-slim
 
+# Create non-root user
+RUN groupadd -r appuser --gid=999 && \
+    useradd -r -g appuser --uid=999 --home-dir=/app --shell=/bin/bash appuser
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
@@ -10,8 +14,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application source
-COPY . .
+# Copy application source and set ownership
+COPY --chown=appuser:appuser . .
+
+USER appuser
 
 EXPOSE 8000
 

@@ -1,5 +1,6 @@
 # Secrets & local state
 .env
+.env.*
 .git
 .gitignore
 .idea
