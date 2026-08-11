@@ -1,0 +1,18 @@
+# Secrets & local state
+.env
+.git
+.gitignore
+.idea
+.vscode
+.DS_Store
+
+# Python build/lint cache
+__pycache__
+*.pyc
+*.pyo
+
+# Runtime data (mounted as a volume in compose)
+db.sqlite3
+
+# NOTE: do NOT ignore *.joblib — the voice service requires the trained
+# model + scaler at startup and they are copied into the image.

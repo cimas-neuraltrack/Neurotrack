@@ -1,0 +1,17 @@
+# --- Django web API ---
+Django==6.0.7
+djangorestframework
+django-cors-headers
+python-dotenv
+requests
+gunicorn
+
+# --- Voice biomarker microservice (FastAPI + ML) ---
+fastapi
+uvicorn[standard]
+numpy
+pandas
+scikit-learn
+joblib
+librosa
+soundfile

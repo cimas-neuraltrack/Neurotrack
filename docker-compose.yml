@@ -1,0 +1,31 @@
+services:
+  # Django REST API (prescriptions, symptoms, refills, dashboards)
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: neurotrack-web
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      # In-container hostname for the voice service.
+      # Compose `environment` overrides `env_file`, so the 127.0.0.1
+      # value from .env is replaced with the voice service name.
+      VOICE_SERVICE_URL: http://voice:8001/predict-audio
+    volumes:
+      - ./db.sqlite3:/app/db.sqlite3
+    depends_on:
+      - voice
+
+  # FastAPI voice biomarker microservice (loads the ML model)
+  voice:
+    build:
+      context: .
+      dockerfile: Dockerfile.voice
+    container_name: neurotrack-voice
+    ports:
+      - "8001:8001"
+    env_file:
+      - .env
